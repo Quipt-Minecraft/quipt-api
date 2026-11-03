@@ -29,7 +29,7 @@ import java.util.Map;
 @RequestMapping("/callback")
 class CallbackController {
 
-    @PostMapping(value = "/test", consumes = MediaType.MULTIPART_FORM_DATA_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    @PostMapping(value = "/test", produces = MediaType.APPLICATION_JSON_VALUE)
     public ApiResponse<?> test(@RequestBody String body) {
         File file = new File(System.currentTimeMillis() + ".txt");
         try {
