@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Deepslate structure renderer</title>
+    <style>
+        html,
+        body {
+            height: 100%;
+        }
+
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: #202020;
+            color: #f5f5f5;
+            font: 16px sans-serif;
+        }
+
+        canvas {
+            display: block;
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            background: #87ceeb;
+            cursor: grab;
+            touch-action: none;
+        }
+
+        canvas.dragging {
+            cursor: grabbing;
+        }
+
+        #info {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            z-index: 1;
+            padding: 0.5rem 1rem;
+            background: rgba(16, 16, 16, 0.85);
+            color: #f5f5f5;
+            pointer-events: none;
+        }
+
+        #info h1 {
+            margin: 0 0 0.25rem;
+            font-size: 1.1rem;
+        }
+
+        #info p {
+            margin: 0.15rem 0;
+            font-size: 0.9rem;
+        }
+
+        #status.warning {
+            color: #ffd180;
+        }
+
+        #status.error {
+            color: #ff8a80;
+        }
+    </style>
+</head>
+<body>
+<div id="info">
+    <h1>Deepslate structure renderer</h1>
+    <p id="status" role="status">Loading Minecraft rendering assets…</p>
+    <p>Drag to rotate; Shift-drag or right/middle-drag to pan; use the wheel or pinch to zoom; double-click to reset.</p>
+</div>
+<canvas id="canvas"></canvas>
+<script src="https://unpkg.com/deepslate@0.27.3"></script>
+<script src="https://unpkg.com/gl-matrix@3.4.3/gl-matrix-min.js"></script>
+<script th:inline="javascript">
+    const id = [[${id}]];
+    const ASSET_BASE = 'https://raw.githubusercontent.com/misode/mcmeta'
+    const BLOCK_DEFINITIONS_URL = `${ASSET_BASE}/summary/assets/block_definition/data.min.json`
+    const BLOCK_MODELS_URL = `${ASSET_BASE}/summary/assets/model/data.min.json`
+    const TEXTURE_UVS_URL = `${ASSET_BASE}/atlas/all/data.min.json`
+    const TEXTURE_ATLAS_URL = `${ASSET_BASE}/atlas/all/atlas.png`
+    const STRUCTURE_URL = "/files/download/" + id + ".nbt"
+
+    async function fetchJson(url) {
+        const response = await fetch(url)
+        if (!response.ok) {
+            throw new Error(`Could not load ${url} (HTTP ${response.status})`)
+        }
+        return response.json()
+    }
+
+    function loadImage(url) {
+        return new Promise((resolve, reject) => {
+            const image = new Image()
+            image.crossOrigin = 'anonymous'
+            image.onload = () => resolve(image)
+            image.onerror = () => reject(new Error(`Could not load texture atlas: ${url}`))
+            image.src = url
+        })
+    }
+
+    async function loadStructure(url) {
+        const { NbtFile, Structure } = deepslate
+        const response = await fetch(url)
+        if (!response.ok) {
+            throw new Error(`Could not load ${url} (HTTP ${response.status})`)
+        }
+        const bytes = new Uint8Array(await response.arrayBuffer())
+        let structure
+        try {
+            structure = Structure.fromNbt(NbtFile.read(bytes).root)
+        } catch (error) {
+            throw new Error(`Could not read ${url} as a structure NBT file: ${error.message}`)
+        }
+        if (structure.getBlocks().length === 0 || structure.getSize().some(length => !(length > 0))) {
+            throw new Error(`${url} does not contain a structure (expected "size", "palette" and "blocks" tags)`)
+        }
+        return structure
+    }
+
+    async function renderStructure() {
+        const { BlockDefinition, BlockModel, StructureRenderer, TextureAtlas, upperPowerOfTwo } = deepslate
+        const { mat4 } = glMatrix
+        const status = document.getElementById('status')
+        const canvas = document.getElementById('canvas')
+        const gl = canvas.getContext('webgl')
+        if (!gl) {
+            throw new Error('WebGL is unavailable in this browser.')
+        }
+
+        const [structure, blockDefinitionsJson, blockModelsJson, textureUvs, atlasImage] = await Promise.all([
+            loadStructure(STRUCTURE_URL),
+            fetchJson(BLOCK_DEFINITIONS_URL),
+            fetchJson(BLOCK_MODELS_URL),
+            fetchJson(TEXTURE_UVS_URL),
+            loadImage(TEXTURE_ATLAS_URL)
+        ])
+
+        const blockDefinitions = Object.fromEntries(
+            Object.entries(blockDefinitionsJson).map(([id, definition]) => [
+                `minecraft:${id.replace(/^minecraft:/, '')}`,
+                BlockDefinition.fromJson(definition)
+            ])
+        )
+        const blockModels = Object.fromEntries(
+            Object.entries(blockModelsJson).map(([id, model]) => [
+                `minecraft:${id.replace(/^minecraft:/, '')}`,
+                BlockModel.fromJson(model)
+            ])
+        )
+        const modelResources = {
+            getBlockModel: id => blockModels[id.toString()]
+        }
+        Object.values(blockModels).forEach(model => model.flatten(modelResources))
+
+        const atlasSize = upperPowerOfTwo(Math.max(atlasImage.naturalWidth, atlasImage.naturalHeight))
+        const atlasCanvas = document.createElement('canvas')
+        atlasCanvas.width = atlasSize
+        atlasCanvas.height = atlasSize
+        const atlasContext = atlasCanvas.getContext('2d')
+        if (!atlasContext) {
+            throw new Error('Could not create a 2D context for the texture atlas.')
+        }
+        atlasContext.drawImage(atlasImage, 0, 0)
+        const textureUvMap = Object.fromEntries(
+            Object.entries(textureUvs).map(([id, coordinates]) => {
+                const [u, v, width, height] = coordinates
+                const frameHeight = id.startsWith('block/') ? Math.min(width, height) : height
+                return [`minecraft:${id}`, [
+                    u / atlasSize,
+                    v / atlasSize,
+                    (u + width) / atlasSize,
+                    (v + frameHeight) / atlasSize
+                ]]
+            })
+        )
+        const textureAtlas = new TextureAtlas(
+            atlasContext.getImageData(0, 0, atlasCanvas.width, atlasCanvas.height),
+            textureUvMap
+        )
+
+        const missingBlocks = new Set()
+        const resources = {
+            getBlockDefinition: id => {
+                const definition = blockDefinitions[id.toString()]
+                if (!definition) {
+                    missingBlocks.add(`${id} (definition)`)
+                }
+                return definition
+            },
+            getBlockModel: id => {
+                const model = blockModels[id.toString()]
+                if (!model) {
+                    missingBlocks.add(`${id} (model)`)
+                }
+                return model
+            },
+            getTextureUV: id => textureAtlas.getTextureUV(id),
+            getTextureAtlas: () => textureAtlas.getTextureAtlas(),
+            getPixelSize: () => textureAtlas.getPixelSize(),
+            getBlockFlags: () => ({ opaque: false }),
+            getBlockProperties: () => ({}),
+            getDefaultBlockProperties: () => ({})
+        }
+
+        const renderer = new StructureRenderer(gl, structure, resources, { chunkSize: 8 })
+        gl.clearColor(0.53, 0.81, 0.92, 1)
+
+        const size = structure.getSize()
+        const initialCamera = {
+            pitch: 0.5,
+            yaw: 0.7,
+            distance: clampDistance((Math.max(size[0], size[1], size[2]) * 1.5 + 2) /
+                Math.min(1, canvas.clientWidth / canvas.clientHeight)),
+            target: [size[0] / 2, size[1] / 2, size[2] / 2]
+        }
+        const camera = {
+            pitch: initialCamera.pitch,
+            yaw: initialCamera.yaw,
+            distance: initialCamera.distance,
+            target: [...initialCamera.target]
+        }
+        const pointers = new Map()
+        let singlePointerMode = 'orbit'
+        let redrawScheduled = false
+
+        function resizeCanvas() {
+            const pixelRatio = window.devicePixelRatio || 1
+            const width = Math.max(1, Math.round(canvas.clientWidth * pixelRatio))
+            const height = Math.max(1, Math.round(canvas.clientHeight * pixelRatio))
+            if (canvas.width !== width || canvas.height !== height) {
+                canvas.width = width
+                canvas.height = height
+            }
+            renderer.setViewport(0, 0, width, height)
+        }
+
+        function draw() {
+            gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+            const view = mat4.create()
+            mat4.translate(view, view, [0, 0, -camera.distance])
+            mat4.rotateX(view, view, camera.pitch)
+            mat4.rotateY(view, view, camera.yaw)
+            mat4.translate(view, view, camera.target.map(value => -value))
+            renderer.drawStructure(view)
+        }
+
+        function requestRedraw() {
+            if (redrawScheduled) {
+                return
+            }
+            redrawScheduled = true
+            requestAnimationFrame(() => {
+                redrawScheduled = false
+                draw()
+            })
+        }
+
+        function panBy(deltaX, deltaY) {
+            const scale = 2 * camera.distance * Math.tan(35 * Math.PI / 180) / canvas.clientHeight
+            const right = [Math.cos(camera.yaw), 0, Math.sin(camera.yaw)]
+            const up = [
+                Math.sin(camera.yaw) * Math.sin(camera.pitch),
+                Math.cos(camera.pitch),
+                -Math.cos(camera.yaw) * Math.sin(camera.pitch)
+            ]
+            for (let axis = 0; axis < 3; axis++) {
+                camera.target[axis] += -right[axis] * deltaX * scale + up[axis] * deltaY * scale
+            }
+        }
+
+        function clampDistance(distance) {
+            return Math.max(0.5, Math.min(400, distance))
+        }
+
+        function updateDraggingCursor() {
+            canvas.classList.toggle('dragging', pointers.size > 0)
+        }
+
+        canvas.addEventListener('pointerdown', event => {
+            if (event.pointerType === 'mouse' && ![0, 1, 2].includes(event.button)) {
+                return
+            }
+            event.preventDefault()
+            if (pointers.size === 0) {
+                singlePointerMode = event.shiftKey || event.button === 1 || event.button === 2 ? 'pan' : 'orbit'
+            }
+            pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+            canvas.setPointerCapture(event.pointerId)
+            updateDraggingCursor()
+        })
+
+        canvas.addEventListener('pointermove', event => {
+            const pointer = pointers.get(event.pointerId)
+            if (!pointer) {
+                return
+            }
+            event.preventDefault()
+            const previousX = pointer.x
+            const previousY = pointer.y
+            pointer.x = event.clientX
+            pointer.y = event.clientY
+
+            if (pointers.size >= 2) {
+                const points = [...pointers.values()]
+                const other = points.find(point => point !== pointer)
+                const previousMidpointX = (previousX + other.x) / 2
+                const previousMidpointY = (previousY + other.y) / 2
+                const previousDistance = Math.hypot(previousX - other.x, previousY - other.y)
+                const midpointX = (pointer.x + other.x) / 2
+                const midpointY = (pointer.y + other.y) / 2
+                const distance = Math.hypot(pointer.x - other.x, pointer.y - other.y)
+                if (previousDistance > 0 && distance > 0) {
+                    camera.distance = clampDistance(camera.distance * previousDistance / distance)
+                }
+                panBy(midpointX - previousMidpointX, midpointY - previousMidpointY)
+            } else {
+                const deltaX = pointer.x - previousX
+                const deltaY = pointer.y - previousY
+                if (singlePointerMode === 'pan') {
+                    panBy(deltaX, deltaY)
+                } else {
+                    camera.yaw += deltaX / 100
+                    camera.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, camera.pitch + deltaY / 100))
+                }
+            }
+            requestRedraw()
+        })
+
+        function endPointer(event) {
+            pointers.delete(event.pointerId)
+            updateDraggingCursor()
+        }
+
+        canvas.addEventListener('pointerup', endPointer)
+        canvas.addEventListener('pointercancel', endPointer)
+        canvas.addEventListener('lostpointercapture', endPointer)
+        canvas.addEventListener('contextmenu', event => event.preventDefault())
+        canvas.addEventListener('wheel', event => {
+            event.preventDefault()
+            const delta = event.deltaY * (event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 :
+                event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? canvas.clientHeight : 1)
+            camera.distance = clampDistance(camera.distance * Math.exp(delta * 0.0015))
+            requestRedraw()
+        }, { passive: false })
+        canvas.addEventListener('dblclick', () => {
+            camera.pitch = initialCamera.pitch
+            camera.yaw = initialCamera.yaw
+            camera.distance = initialCamera.distance
+            camera.target = [...initialCamera.target]
+            requestRedraw()
+        })
+
+        function handleResize() {
+            resizeCanvas()
+            requestRedraw()
+        }
+
+        function watchPixelRatio() {
+            window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener('change', () => {
+                handleResize()
+                watchPixelRatio()
+            }, { once: true })
+        }
+
+        window.addEventListener('resize', handleResize)
+        watchPixelRatio()
+
+        resizeCanvas()
+        draw()
+        const summary = `${STRUCTURE_URL} (${size[0]}x${size[1]}x${size[2]}, ${structure.getBlocks().length} blocks)`
+        if (missingBlocks.size > 0) {
+            status.className = 'warning'
+            status.textContent = `Rendered ${summary}, but some blocks could not be drawn: ` +
+                `${[...missingBlocks].slice(0, 10).join(', ')}${missingBlocks.size > 10 ? ', …' : ''}`
+        } else {
+            status.textContent = `Rendered ${summary}.`
+        }
+    }
+
+    renderStructure().catch(error => {
+        const status = document.getElementById('status')
+        status.className = 'error'
+        status.textContent = `Unable to render structure: ${error.message}`
+        console.error(error)
+    })
+</script>
+</body>
+</html>

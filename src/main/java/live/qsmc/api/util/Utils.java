@@ -14,14 +14,12 @@ public class Utils {
         if (authorizationHeader == null || authorizationHeader.isBlank())
             return new ApiResponse<>(ApiResponse.Status.FAILURE, "Authorization header is required");
 
-        String providedSecret = authorizationHeader.trim();
+        String providedSecret = authorizationHeader;
         if (providedSecret.equalsIgnoreCase("Bearer"))
             return new ApiResponse<>(ApiResponse.Status.FAILURE, "Authorization header must include a secret");
 
-        if (providedSecret.regionMatches(true, 0, "Bearer ", 0, 7))
-            providedSecret = providedSecret.substring(7).trim();
-
-        providedSecret = HashUtils.sha256(providedSecret);
+        if (providedSecret.startsWith("Bearer "))
+            providedSecret = providedSecret.substring(7);
 
         if (providedSecret.isBlank())
             return new ApiResponse<>(ApiResponse.Status.FAILURE, "Authorization header must include a secret");
