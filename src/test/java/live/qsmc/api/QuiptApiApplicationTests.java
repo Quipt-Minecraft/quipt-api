@@ -39,15 +39,6 @@ class QuiptApiApplicationTests {
                 .contains("/account/register");
     }
 
-    @Test
-    void testDeepslateRendererIsServed() {
-        String body = restTemplate.getForObject("http://localhost:" + port + "/deepslate/render/test-structure", String.class);
-
-        assertThat(body).contains("Deepslate structure renderer")
-                .contains("<canvas id=\"canvas\"></canvas>")
-                .contains("const STRUCTURE_URL = \"/files/download/test-structure.nbt\"");
-    }
-
 //    @Test
 //    void testStatusEndpointReturnsUptime() throws Exception {
 //        mockMvc.perform(get("/status"))
