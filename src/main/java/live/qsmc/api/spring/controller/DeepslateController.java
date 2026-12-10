@@ -5,15 +5,16 @@ import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 
 @Controller
 @RequestMapping("/deepslate")
 public class DeepslateController {
 
 
-    @GetMapping(value= "/render/{id}")
-    public String render(@PathVariable("id") String id, Model model) {
-        model.addAttribute("id", id);
+    @GetMapping(value= "/render")
+    public String render(@RequestParam("path") String path, Model model) {
+        model.addAttribute("id", path);
         return "deepslate/render";
     }
 
